@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Presensi QR</title>
+<style>
+  :root { --bg:#f4f6fa; --kartu:#fff; --teks:#1b2430; --redup:#6b7685; --garis:#d9dee7;
+          --biru:#1f3864; --hijau:#1e8e3e; --kuning:#b26a00; --merah:#c5221f; --info:#1a73e8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14181f; --kartu:#1e242d; --teks:#e8ecf2; --redup:#9aa5b4; --garis:#333c49;
+            --biru:#8fb0ee; --hijau:#5bd17e; --kuning:#ffb74d; --merah:#ff8a80; --info:#8ab4f8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Arial, Helvetica, sans-serif; background:var(--bg); color:var(--teks); }
+  main { max-width: 480px; margin: 0 auto; padding: 14px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+  h1 { font-size:18px; margin:0; color:var(--biru); }
+  .kartu { background:var(--kartu); border:1px solid var(--garis); border-radius:12px; padding:14px; margin-bottom:12px; }
+  label { display:block; font-size:13px; color:var(--redup); margin-bottom:6px; }
+  input { width:100%; padding:12px; font-size:16px; border:1px solid var(--garis); border-radius:8px;
+          background:var(--bg); color:var(--teks); }
+  button { padding:12px 16px; font-size:15px; font-weight:bold; border:0; border-radius:8px;
+           background:var(--biru); color:#fff; cursor:pointer; }
+  @media (prefers-color-scheme: dark) { button { color:#14181f; } }
+  button.sekunder { background:transparent; color:var(--biru); border:1px solid var(--garis); font-weight:normal; padding:8px 12px; }
+  button.lebar { width:100%; margin-top:10px; }
+  #reader { width:100%; border-radius:10px; overflow:hidden; background:#000; min-height:0; }
+  #hasil { text-align:center; padding:18px 12px; border-left:8px solid var(--garis); }
+  #hasil .judul { font-size:24px; font-weight:bold; word-break:break-word; }
+  #hasil .detail { font-size:15px; margin-top:6px; color:var(--redup); }
+  #hasil.ok { border-left-color:var(--hijau); }  #hasil.ok .judul { color:var(--hijau); }
+  #hasil.telat { border-left-color:var(--kuning); } #hasil.telat .judul { color:var(--kuning); }
+  #hasil.info { border-left-color:var(--info); } #hasil.info .judul { color:var(--info); }
+  #hasil.gagal { border-left-color:var(--merah); } #hasil.gagal .judul { color:var(--merah); }
+  .baris { display:flex; gap:8px; }
+  .baris input { flex:1; }
+  ul { list-style:none; margin:8px 0 0; padding:0; font-size:14px; }
+  li { padding:6px 0; border-bottom:1px solid var(--garis); display:flex; justify-content:space-between; gap:8px; }
+  li span:last-child { color:var(--redup); white-space:nowrap; }
+  .kecil { font-size:13px; color:var(--redup); }
+  .galat { color:var(--merah); font-size:14px; margin-top:8px; min-height:18px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="judul">Presensi QR</h1>
+    <button id="keluar" class="sekunder" hidden>Keluar</button>
+  </header>
+
+  <!-- Layar PIN -->
+  <section id="layarLogin" class="kartu">
+    <label for="pin">PIN guru</label>
+    <input id="pin" type="password" autocomplete="off" inputmode="text" placeholder="Masukkan PIN">
+    <button id="masuk" class="lebar">Masuk</button>
+    <div id="galatLogin" class="galat"></div>
+  </section>
+
+  <!-- Layar scanner -->
+  <section id="layarScan" hidden>
+    <div class="kartu">
+      <div id="reader"></div>
+      <button id="kamera" class="lebar">Mulai kamera</button>
+    </div>
+
+    <div id="hasil" class="kartu">
+      <div class="judul">Siap scan</div>
+      <div class="detail">Arahkan QR di kartu siswa ke kamera.</div>
+    </div>
+
+    <form id="formManual" class="kartu">
+      <label for="idManual">Kartu hilang atau QR rusak? Ketik ID siswa</label>
+      <div class="baris">
+        <input id="idManual" inputmode="numeric" autocomplete="off" placeholder="mis. 2025001">
+        <button type="submit">Catat</button>
+      </div>
+    </form>
+
+    <div class="kartu">
+      <div class="kecil">Tercatat di perangkat ini: <b id="jumlah">0</b></div>
+      <ul id="riwayat"></ul>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  // Ganti dengan URL Web App dari Apps Script (berakhiran /exec)
+  const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbysi8_hIhPSSB4ffBliMnGQ2ZIeV54dyC0h9wXt-eN2I28JdvBQ2UKK4kmUXjNzqProFQ/exec';
+
+  const KUNCI_PIN = 'presensi_pin';
+  let pin = '';
+  try { pin = sessionStorage.getItem(KUNCI_PIN) || ''; } catch (e) {}
+  let pemindai = null;
+  let kameraNyala = false;
+  let sibuk = false;
+  let terakhir = { id: '', t: 0 };
+  let jumlah = 0;
+
+  const $ = (id) => document.getElementById(id);
+
+  async function panggil(payload) {
+    const res = await fetch(APPS_SCRIPT_URL, { method: 'POST', body: JSON.stringify(payload) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  // ---------- Login ----------
+  async function masuk(pinBaru, senyap) {
+    $('galatLogin').textContent = '';
+    try {
+      const r = await panggil({ action: 'login', pin: pinBaru });
+      if (!r.ok) {
+        if (!senyap) $('galatLogin').textContent = r.pesan || 'PIN salah.';
+        return false;
+      }
+      pin = pinBaru;
+      try { sessionStorage.setItem(KUNCI_PIN, pin); } catch (e) {}
+      $('judul').textContent = r.sekolah || 'Presensi QR';
+      $('layarLogin').hidden = true;
+      $('layarScan').hidden = false;
+      $('keluar').hidden = false;
+      $('keluar').title = 'Masuk sebagai ' + r.guru;
+      return true;
+    } catch (e) {
+      if (!senyap) $('galatLogin').textContent = 'Tidak bisa terhubung ke server. Periksa koneksi lalu coba lagi.';
+      return false;
+    }
+  }
+
+  async function keluar() {
+    await hentikanKamera();
+    pin = '';
+    try { sessionStorage.removeItem(KUNCI_PIN); } catch (e) {}
+    $('layarScan').hidden = true;
+    $('layarLogin').hidden = false;
+    $('keluar').hidden = true;
+    $('pin').value = '';
+    $('judul').textContent = 'Presensi QR';
+  }
+
+  // ---------- Tampilan hasil ----------
+  function tampil(kelas, judul, detail) {
+    const el = $('hasil');
+    el.className = 'kartu ' + kelas;
+    el.querySelector('.judul').textContent = judul;
+    el.querySelector('.detail').textContent = detail || '';
+  }
+
+  function bunyi(jenis) {
+    try {
+      const ctx = bunyi.ctx || (bunyi.ctx = new (window.AudioContext || window.webkitAudioContext)());
+      const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.connect(g); g.connect(ctx.destination);
+      o.frequency.value = jenis === 'gagal' ? 220 : (jenis === 'info' ? 520 : 880);
+      g.gain.value = 0.08;
+      o.start(); o.stop(ctx.currentTime + (jenis === 'gagal' ? 0.35 : 0.15));
+    } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate(jenis === 'gagal' ? [120, 60, 120] : 60); } catch (e) {}
+  }
+
+  function tambahRiwayat(r) {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = r.nama + ' (' + r.kelas + ')';
+    const b = document.createElement('span'); b.textContent = r.status + ' ' + r.jam;
+    li.appendChild(a); li.appendChild(b);
+    const ul = $('riwayat');
+    ul.insertBefore(li, ul.firstChild);
+    while (ul.children.length > 8) ul.removeChild(ul.lastChild);
+  }
+
+  // ---------- Kirim scan ----------
+  async function kirimId(teks) {
+    const id = String(teks).trim();
+    if (!id || sibuk) return;
+    const kini = Date.now();
+    if (id === terakhir.id && kini - terakhir.t < 4000) return; // abaikan pembacaan berulang
+    terakhir = { id: id, t: kini };
+    sibuk = true;
+    tampil('', 'Memproses...', '');
+    try {
+      const r = await panggil({ action: 'scan', pin: pin, id: id });
+      if (!r.ok) {
+        tampil('gagal', r.pesan || 'Gagal mencatat', '');
+        bunyi('gagal');
+        if (r.pesan && r.pesan.indexOf('PIN') >= 0) keluar();
+      } else if (r.duplikat) {
+        tampil('info', r.nama, 'Kelas ' + r.kelas + ' - sudah tercatat pukul ' + r.jam + ' (' + r.status + ')');
+        bunyi('info');
+      } else {
+        tampil(r.status === 'Terlambat' ? 'telat' : 'ok', r.nama, 'Kelas ' + r.kelas + ' - ' + r.status + ' - ' + r.jam);
+        bunyi('ok');
+        jumlah++; $('jumlah').textContent = jumlah;
+        tambahRiwayat(r);
+      }
+    } catch (e) {
+      tampil('gagal', 'Koneksi gagal', 'Scan belum tercatat. Coba scan ulang.');
+      bunyi('gagal');
+      terakhir = { id: '', t: 0 };
+    } finally {
+      sibuk = false;
+    }
+  }
+
+  // ---------- Kamera ----------
+  async function mulaiKamera() {
+    if (!pemindai) pemindai = new Html5Qrcode('reader');
+    try {
+      await pemindai.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: function (w, h) { const s = Math.floor(Math.min(w, h) * 0.7); return { width: s, height: s }; } },
+        function (teks) { kirimId(teks); },
+        function () {}
+      );
+      kameraNyala = true;
+      $('kamera').textContent = 'Hentikan kamera';
+    } catch (e) {
+      tampil('gagal', 'Kamera tidak bisa dibuka', 'Izinkan akses kamera pada browser, lalu coba lagi.');
+    }
+  }
+
+  async function hentikanKamera() {
+    if (pemindai && kameraNyala) {
+      try { await pemindai.stop(); } catch (e) {}
+    }
+    kameraNyala = false;
+    $('kamera').textContent = 'Mulai kamera';
+  }
+
+  // ---------- Event ----------
+  $('masuk').addEventListener('click', function () { masuk($('pin').value.trim(), false); });
+  $('pin').addEventListener('keydown', function (e) { if (e.key === 'Enter') masuk($('pin').value.trim(), false); });
+  $('keluar').addEventListener('click', keluar);
+  $('kamera').addEventListener('click', function () { kameraNyala ? hentikanKamera() : mulaiKamera(); });
+  $('formManual').addEventListener('submit', function (e) {
+    e.preventDefault();
+    const v = $('idManual').value;
+    $('idManual').value = '';
+    terakhir = { id: '', t: 0 };
+    kirimId(v);
+  });
+
+  if (pin) masuk(pin, true);
+</script>
+</body>
+</html>
